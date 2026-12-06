@@ -112,6 +112,20 @@ function isTechnicalWebhookAck(reply) {
   return /^(?:accepted|ok|success)$/i.test(String(reply ?? '').trim())
 }
 
+function containsPersonalDetails(message) {
+  const value = String(message ?? '')
+  if (/[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(value)) return true
+  if (/\b(?:calle|carrera|avenida|diagonal|transversal|direccion|dirección|apartamento|oficina)\s*(?:n[uú]mero|no\.?|#)?\s*\d/i.test(value)) return true
+  if (/\b(?:mi nombre es|me llamo|mi c[eé]dula|mi nit|mi tel[eé]fono|mi celular|mi correo)\b/i.test(value)) return true
+  const digits = value.replace(/\D/g, '')
+  return digits.length >= 7 && /(?:\d[\s.()-]*){7,}/.test(value)
+}
+
+function hasUnverifiedCommercialClaim(reply) {
+  const value = String(reply ?? '')
+  return /(?:\$\s*\d|\bCOP\s*\d|\b\d[\d.,]*\s*pesos\b|\b(?:tenemos|hay|queda|contamos con)\s+(?:stock|existencias|inventario|disponibilidad)\b|\b(?:rinde|alcanza para|dura)\s+\d|https?:\/\/)/i.test(value)
+}
+
 function buildDeliveredFallbackReply(requestType) {
   if (requestType === 'quote') return 'Gracias, recibimos tu solicitud de cotización. El equipo comercial de Naval revisará la información y se comunicará contigo muy pronto.'
   if (requestType === 'complaint') return 'Gracias por contarnos lo ocurrido. Registramos tu solicitud y el equipo de servicio al cliente se comunicará contigo muy pronto.'
@@ -191,6 +205,7 @@ async function requestOpenAIReply(apiKey, body) {
 
   const reply = extractOpenAIReply(responsePayload)
   if (!reply) throw new Error('OpenAI returned an empty response')
+  if (hasUnverifiedCommercialClaim(reply)) throw new Error('OpenAI returned an unverified commercial claim')
   return reply
 }
 
@@ -284,7 +299,7 @@ export default async function handler(request, response) {
     }
   }
 
-  if (openAIKey && normalized.requestType === 'question') {
+  if (openAIKey && normalized.requestType === 'question' && !containsPersonalDetails(normalized.message)) {
     try {
       const reply = await requestOpenAIReply(openAIKey, normalized)
       return response.status(200).json({ reply, delivered: false, provider: 'openai-responses' })
@@ -300,4 +315,4 @@ export default async function handler(request, response) {
   })
 }
 
-export { buildDeliveredFallbackReply, buildOfflineReply, extractOpenAIReply, extractWebhookReply, getSafeConversation, isTechnicalWebhookAck }
+export { buildDeliveredFallbackReply, buildOfflineReply, containsPersonalDetails, extractOpenAIReply, extractWebhookReply, getSafeConversation, hasUnverifiedCommercialClaim, isTechnicalWebhookAck }
