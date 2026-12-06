@@ -243,9 +243,15 @@ test('la respuesta sin conexión no afirma que la solicitud fue registrada', () 
 test('el endpoint devuelve una ayuda util si Make responde con error', async () => {
   const originalFetch = global.fetch
   const originalWebhookUrl = process.env.MAKE_WEBHOOK_URL
+  const originalWebhookToken = process.env.MAKE_WEBHOOK_TOKEN
   const originalOpenAIKey = process.env.OPENAI_API_KEY
-  global.fetch = async () => new Response('Not found', { status: 404 })
+  const originalTurnstileSecret = process.env.TURNSTILE_SECRET_KEY
+  global.fetch = async (url) => String(url).includes('turnstile')
+    ? new Response(JSON.stringify({ success: true, action: 'naval_chatbot' }), { status: 200 })
+    : new Response('Not found', { status: 404 })
   process.env.MAKE_WEBHOOK_URL = 'https://example.test/webhook'
+  process.env.MAKE_WEBHOOK_TOKEN = 'test-make-token'
+  process.env.TURNSTILE_SECRET_KEY = 'test-secret'
   delete process.env.OPENAI_API_KEY
 
   let statusCode = 0
@@ -263,13 +269,21 @@ test('el endpoint devuelve una ayuda util si Make responde con error', async () 
   }
 
   try {
-    await handler({ method: 'POST', body: { message: 'Quiero cotizar', requestType: 'quote' } }, response)
+    await handler({
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: { message: 'Quiero cotizar', requestType: 'quote', turnstileToken: 'test-token' },
+    }, response)
   } finally {
     global.fetch = originalFetch
     if (originalWebhookUrl === undefined) delete process.env.MAKE_WEBHOOK_URL
     else process.env.MAKE_WEBHOOK_URL = originalWebhookUrl
+    if (originalWebhookToken === undefined) delete process.env.MAKE_WEBHOOK_TOKEN
+    else process.env.MAKE_WEBHOOK_TOKEN = originalWebhookToken
     if (originalOpenAIKey === undefined) delete process.env.OPENAI_API_KEY
     else process.env.OPENAI_API_KEY = originalOpenAIKey
+    if (originalTurnstileSecret === undefined) delete process.env.TURNSTILE_SECRET_KEY
+    else process.env.TURNSTILE_SECRET_KEY = originalTurnstileSecret
   }
 
   assert.equal(statusCode, 200)
@@ -281,9 +295,15 @@ test('el endpoint devuelve una ayuda util si Make responde con error', async () 
 test('una confirmación técnica de Make no se presenta como respuesta a una pregunta', async () => {
   const originalFetch = global.fetch
   const originalWebhookUrl = process.env.MAKE_WEBHOOK_URL
+  const originalWebhookToken = process.env.MAKE_WEBHOOK_TOKEN
   const originalOpenAIKey = process.env.OPENAI_API_KEY
-  global.fetch = async () => new Response('Accepted', { status: 200 })
+  const originalTurnstileSecret = process.env.TURNSTILE_SECRET_KEY
+  global.fetch = async (url) => String(url).includes('turnstile')
+    ? new Response(JSON.stringify({ success: true, action: 'naval_chatbot' }), { status: 200 })
+    : new Response('Accepted', { status: 200 })
   process.env.MAKE_WEBHOOK_URL = 'https://example.test/webhook'
+  process.env.MAKE_WEBHOOK_TOKEN = 'test-make-token'
+  process.env.TURNSTILE_SECRET_KEY = 'test-secret'
   delete process.env.OPENAI_API_KEY
 
   let payload = null
@@ -294,13 +314,21 @@ test('una confirmación técnica de Make no se presenta como respuesta a una pre
   }
 
   try {
-    await handler({ method: 'POST', body: { message: '¿Qué recomiendan para el baño?', requestType: 'question' } }, response)
+    await handler({
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: { message: '¿Qué recomiendan para el baño?', requestType: 'question', turnstileToken: 'test-token' },
+    }, response)
   } finally {
     global.fetch = originalFetch
     if (originalWebhookUrl === undefined) delete process.env.MAKE_WEBHOOK_URL
     else process.env.MAKE_WEBHOOK_URL = originalWebhookUrl
+    if (originalWebhookToken === undefined) delete process.env.MAKE_WEBHOOK_TOKEN
+    else process.env.MAKE_WEBHOOK_TOKEN = originalWebhookToken
     if (originalOpenAIKey === undefined) delete process.env.OPENAI_API_KEY
     else process.env.OPENAI_API_KEY = originalOpenAIKey
+    if (originalTurnstileSecret === undefined) delete process.env.TURNSTILE_SECRET_KEY
+    else process.env.TURNSTILE_SECRET_KEY = originalTurnstileSecret
   }
 
   assert.equal(payload.delivered, false)

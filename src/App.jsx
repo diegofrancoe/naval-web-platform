@@ -159,7 +159,10 @@ const whatsappContactHref =
   'https://wa.me/573203428815?text=Hola%2C%20quiero%20informaci%C3%B3n%20sobre%20los%20productos%20Naval.'
 const emailContactHref =
   'mailto:servicioalcliente@productosnaval.com?subject=Solicitud%20de%20informaci%C3%B3n%20-%20Naval&body=Hola%2C%20quiero%20recibir%20informaci%C3%B3n%20sobre%20su%20portafolio.'
-const makeWebhookEndpoint = import.meta.env.VITE_MAKE_WEBHOOK_ENDPOINT || '/api/make-webhook'
+// Keep every browser request behind our server-side validation, anti-bot and
+// rate-limit boundary. Never allow a public Vite variable to point directly at Make.
+const makeWebhookEndpoint = '/api/make-webhook'
+const turnstileSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY || ''
 const cookieConsentStorageKey = 'naval-cookie-consent'
 const chatbotSessionStorageKey = 'naval-chatbot-session-id'
 const chatbotSessionActivityStorageKey = 'naval-chatbot-session-last-activity'
@@ -168,6 +171,98 @@ const chatbotSessionInactivityLimit = 24 * 60 * 60 * 1000
 const siteUrl = 'https://www.productosnaval.com'
 const brandName = 'Productos NAVAL'
 const localBusinessPhone = '+57 320 342 8815'
+const googleTagManagerId = 'GTM-NP3CGRPK'
+
+function analyticsConsentAccepted() {
+  try {
+    return window.localStorage.getItem(cookieConsentStorageKey) === 'accepted'
+  } catch {
+    return false
+  }
+}
+
+function enableGoogleTagManager() {
+  if (!analyticsConsentAccepted() || document.getElementById('naval-gtm-script')) return
+  window.dataLayer = window.dataLayer || []
+  window.dataLayer.push({ 'gtm.start': Date.now(), event: 'gtm.js' })
+  const script = document.createElement('script')
+  script.id = 'naval-gtm-script'
+  script.async = true
+  script.src = `https://www.googletagmanager.com/gtm.js?id=${googleTagManagerId}`
+  document.head.appendChild(script)
+}
+
+function disableGoogleTagManager() {
+  document.getElementById('naval-gtm-script')?.remove()
+  window.dataLayer = []
+  for (const rawCookie of document.cookie.split(';')) {
+    const name = rawCookie.split('=')[0]?.trim()
+    if (!/^_(?:ga|gid|gat|gcl)/.test(name || '')) continue
+    document.cookie = `${name}=; Max-Age=0; Path=/; SameSite=Lax`
+    document.cookie = `${name}=; Max-Age=0; Path=/; Domain=.productosnaval.com; SameSite=Lax`
+  }
+}
+
+function trackAnalyticsEvent(event) {
+  if (!analyticsConsentAccepted()) return
+  enableGoogleTagManager()
+  window.dataLayer.push(event)
+}
+
+let turnstileScriptPromise
+function loadTurnstileScript() {
+  if (window.turnstile) return Promise.resolve(window.turnstile)
+  if (turnstileScriptPromise) return turnstileScriptPromise
+  turnstileScriptPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[data-naval-turnstile]')
+    if (existing) {
+      existing.addEventListener('load', () => resolve(window.turnstile), { once: true })
+      existing.addEventListener('error', reject, { once: true })
+      return
+    }
+    const script = document.createElement('script')
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+    script.async = true
+    script.defer = true
+    script.dataset.navalTurnstile = 'true'
+    script.addEventListener('load', () => resolve(window.turnstile), { once: true })
+    script.addEventListener('error', reject, { once: true })
+    document.head.appendChild(script)
+  })
+  return turnstileScriptPromise
+}
+
+function useChatbotTurnstile(isActive) {
+  const containerRef = useRef(null)
+  const widgetIdRef = useRef(null)
+  const [token, setToken] = useState('')
+
+  useEffect(() => {
+    if (!isActive || !turnstileSiteKey || !containerRef.current) return undefined
+    let cancelled = false
+    loadTurnstileScript().then((turnstile) => {
+      if (cancelled || !turnstile || widgetIdRef.current !== null) return
+      widgetIdRef.current = turnstile.render(containerRef.current, {
+        sitekey: turnstileSiteKey,
+        action: 'naval_chatbot',
+        callback: setToken,
+        'expired-callback': () => setToken(''),
+        'error-callback': () => setToken(''),
+      })
+    }).catch(() => setToken(''))
+
+    return () => {
+      cancelled = true
+    }
+  }, [isActive])
+
+  const reset = () => {
+    setToken('')
+    if (window.turnstile && widgetIdRef.current !== null) window.turnstile.reset(widgetIdRef.current)
+  }
+
+  return { containerRef, reset, token }
+}
 
 const chatbotQuotePrompt =
   'Hola, quiero solicitar una cotización institucional para soluciones de limpieza profesional. ¿Me pueden ayudar a elegir productos y presentaciones para mi empresa?'
@@ -5988,6 +6083,7 @@ function getChatbotFallbackReply(intent) {
 function formatChatbotMessagesForWebhook(chatMessages) {
   return chatMessages
     .filter((chatMessage) => !chatMessage.isWriting && chatMessage.text)
+    .slice(-16)
     .map((chatMessage) => ({
       role: chatMessage.from === 'user' ? 'user' : 'assistant',
       content: extractChatbotReply(chatMessage.text),
@@ -6144,7 +6240,7 @@ function getChatbotSessionId() {
   }
 }
 
-async function sendToMake(message, { signal, conversation = [], intent = getChatbotIntent(message), offlineReply = '', workflowData = {} } = {}) {
+async function sendToMake(message, { signal, conversation = [], intent = getChatbotIntent(message), offlineReply = '', workflowData = {}, turnstileToken = '' } = {}) {
   const conversationContactData = extractChatbotConversationContactData(conversation)
   const webhookPayload = buildChatbotWebhookPayload(message, intent, new Date().toISOString())
   const hasCompleteHandoff =
@@ -6152,9 +6248,6 @@ async function sendToMake(message, { signal, conversation = [], intent = getChat
   const shouldOfferWhatsapp = intent === 'human' && hasChatbotHumanHandoffRequest(conversation)
   const whatsappMessage = buildChatbotWhatsappMessage(conversationContactData)
   const webhookUrl = makeWebhookEndpoint
-  const catalogContext = buildChatbotCatalogContext(conversation)
-  const conversationText = `${formatChatbotConversationText(conversation)}\n\n${catalogContext}`
-
   const response = await fetch(webhookUrl, {
     method: 'POST',
     headers: {
@@ -6163,6 +6256,7 @@ async function sendToMake(message, { signal, conversation = [], intent = getChat
     signal,
     body: JSON.stringify({
       sessionId: getChatbotSessionId(),
+      turnstileToken,
       ...webhookPayload,
       requestId: workflowData.requestId || createChatbotRequestId(intent),
       name: workflowData.name || webhookPayload.name || conversationContactData.name,
@@ -6182,9 +6276,6 @@ async function sendToMake(message, { signal, conversation = [], intent = getChat
       orderNumber: workflowData.orderNumber || '',
       operationSize: workflowData.operationSize || '',
       usageFrequency: workflowData.usageFrequency || '',
-      messages: formatChatbotMessagesForWebhook(conversation),
-      conversationText,
-      catalogContext,
       fallbackMessages: shouldOfferWhatsapp
         ? {
             whatsapp: whatsappMessage,
@@ -6249,6 +6340,7 @@ function FloatingChatbot() {
   const [deliveryInquiry, setDeliveryInquiry] = useState(() => initialStoredChatbotStateRef.current.deliveryInquiry)
   const hasUserMessages = chatMessages.some((chatMessage) => chatMessage.from === 'user')
   const submitChatbotMessageRef = useRef(null)
+  const chatbotTurnstile = useChatbotTurnstile(isOpen)
 
   const resetChatbotConversation = ({ closeChat = false } = {}) => {
     requestAbortControllerRef.current?.abort()
@@ -6362,14 +6454,11 @@ function FloatingChatbot() {
       productAssistantResponse ||
       getLocalChatbotResponse(text, intent, [...chatMessages, { from: 'user', text }])
     const localAssistantResponse = hideUnrequestedChatbotActions(rawLocalAssistantResponse, text)
-    if (typeof window !== 'undefined') {
-      window.dataLayer = window.dataLayer || []
-      window.dataLayer.push({
-        event: 'conversation_started',
-        event_category: 'chatbot',
-        intent,
-      })
-    }
+    trackAnalyticsEvent({
+      event: 'conversation_started',
+      event_category: 'chatbot',
+      intent,
+    })
     const writingMessageId = `writing-${Date.now()}`
     const conversationForWebhook = [
       ...chatMessages,
@@ -6408,6 +6497,7 @@ function FloatingChatbot() {
         intent,
         offlineReply,
         workflowData: completedWorkflowData,
+        turnstileToken: chatbotTurnstile.token,
       })
       window.clearTimeout(timeoutId)
 
@@ -6428,6 +6518,7 @@ function FloatingChatbot() {
         ),
       )
       setStatus('success')
+      chatbotTurnstile.reset()
     } catch {
       window.clearTimeout(timeoutId)
 
@@ -6601,9 +6692,10 @@ function FloatingChatbot() {
 	              placeholder="Escribe tu pregunta, pedido o queja..."
 	              rows="3"
 	            />
-            <button type="submit" data-event="conversation_started" disabled={!message.trim() || status === 'loading'}>
+	            <button type="submit" data-event="conversation_started" disabled={!message.trim() || status === 'loading'}>
               {status === 'loading' ? 'Enviando...' : 'Enviar'}
-            </button>
+	            </button>
+            {turnstileSiteKey ? <div ref={chatbotTurnstile.containerRef} className="floating-chatbot__turnstile" /> : null}
           </form>
         </section>
       ) : null}
@@ -6620,8 +6712,7 @@ function FloatingChatbot() {
             return
           }
 
-          window.dataLayer = window.dataLayer || []
-          window.dataLayer.push({ event: 'open_chatbot', event_category: 'chatbot' })
+	          trackAnalyticsEvent({ event: 'open_chatbot', event_category: 'chatbot' })
           setIsOpen(true)
         }}
       >
@@ -6736,8 +6827,15 @@ function CookieConsentBanner() {
 
   const updateConsent = (status) => {
     window.localStorage.setItem(cookieConsentStorageKey, status)
+    if (status === 'accepted') enableGoogleTagManager()
+    else disableGoogleTagManager()
     setConsentStatus(status)
   }
+
+  useEffect(() => {
+    if (consentStatus === 'accepted') enableGoogleTagManager()
+    else disableGoogleTagManager()
+  }, [consentStatus])
 
   useEffect(() => {
     if (consentStatus) {
@@ -6753,7 +6851,15 @@ function CookieConsentBanner() {
   }, [consentStatus])
 
   if (consentStatus) {
-    return null
+    return (
+      <button
+        type="button"
+        className="cookie-consent__choice cookie-consent__choice--ghost cookie-consent__preferences"
+        onClick={() => updateConsent(consentStatus === 'accepted' ? 'rejected' : 'accepted')}
+      >
+        {consentStatus === 'accepted' ? 'Revocar cookies analíticas' : 'Activar cookies analíticas'}
+      </button>
+    )
   }
 
   return (

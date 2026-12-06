@@ -39,7 +39,7 @@ Ofrecer una experiencia web centralizada para consultar productos y documentos t
 - `src/styles.css` contiene los estilos globales y responsivos.
 - `src/assets/` contiene imágenes y videos importados por Vite; el catálogo de productos usa carga dinámica.
 - `public/` contiene iconos, manifiesto, archivos SEO y documentos públicos enlazados desde los productos.
-- `api/make-webhook.js` reenvía solicitudes al webhook de Make sin exponer su URL al navegador.
+- `api/make-webhook.js` valida Turnstile, reconstruye un payload cerrado y reenvía solicitudes a Make con una credencial privada sin exponer la URL ni el token al navegador.
 - `scripts/generate-sitemap.mjs` genera `public/sitemap.xml` antes de compilar.
 - `vercel.json` conserva redirecciones, cabeceras y el fallback de rutas.
 
@@ -65,11 +65,10 @@ Vite mostrará la dirección local en la terminal.
 | Variable | Entorno | Uso |
 | --- | --- | --- |
 | `MAKE_WEBHOOK_URL` | Servidor | URL privada del webhook de Make utilizada por la función serverless. |
+| `MAKE_WEBHOOK_TOKEN` | Servidor | Credencial obligatoria enviada a Make mediante `x-make-apikey`. |
 | `OPENAI_API_KEY` | Servidor, opcional | Activa el respaldo para preguntas abiertas mediante la API de Responses cuando Make falla. |
 | `OPENAI_MODEL` | Servidor, opcional | Modelo usado por el respaldo de OpenAI. Valor predeterminado: `gpt-4.1-mini`. |
-| `VITE_MAKE_WEBHOOK_ENDPOINT` | Navegador, opcional | Sobrescribe la ruta pública usada por el frontend. Si está vacía, se usa `/api/make-webhook`. |
-
-`MAKE_WEBHOOK_URL` y `OPENAI_API_KEY` no deben exponerse al navegador. Toda variable con prefijo `VITE_` forma parte del bundle público y no puede contener secretos, tokens ni credenciales.
+`MAKE_WEBHOOK_URL`, `MAKE_WEBHOOK_TOKEN` y `OPENAI_API_KEY` no deben exponerse al navegador. El frontend siempre utiliza `/api/make-webhook`; así no puede saltarse la validación, Turnstile ni los límites del servidor. Toda variable con prefijo `VITE_` forma parte del bundle público y no puede contener secretos, tokens ni credenciales.
 
 El chat completa primero cada solicitud comercial dentro de la conversación y la envía a Make únicamente cuando ya tiene los datos necesarios. Si Make falla, responde con el respaldo de OpenAI para preguntas generales o con una guía local. Los enlaces de navegación y documentos se muestran cuando el cliente solicita verlos; el enlace de WhatsApp solo aparece cuando pide explícitamente hablar con una persona. Nunca confirma que una solicitud fue registrada cuando el webhook no pudo recibirla.
 
