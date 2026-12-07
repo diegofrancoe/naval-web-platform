@@ -3,9 +3,11 @@ import test from 'node:test'
 
 import handler, {
   buildOfflineReply,
+  containsPersonalDetails,
   extractOpenAIReply,
   extractWebhookReply,
   getSafeConversation,
+  hasUnverifiedCommercialClaim,
 } from '../api/make-webhook.js'
 import {
   buildProductAssistantCatalog,
@@ -214,6 +216,7 @@ test('reconoce referencias al producto anterior y calcula datos publicados', () 
   assert.equal(isAmbiguousProductInterest('quiero verlo'), false)
   assert.equal(isAffirmativeAnswer('sí, me sirve'), true)
   assert.equal(isAffirmativeAnswer('sí, enviar'), true)
+  assert.equal(isAffirmativeAnswer('Sí, está correcto'), true)
   assert.equal(extractDailySolutionLiters('preparamos 2 litros de solución al día'), 2)
   assert.equal(parseDilutionMlPerLiter('Limpieza media: 10 ml/Pto a 1 L de agua.'), 10)
   assert.equal(parsePresentationMilliliters('1.900 CC'), 1900)
@@ -232,6 +235,20 @@ test('limita y sanea el historial que se envía al modelo', () => {
   assert.ok(safeConversation.every(({ role }) => role === 'user' || role === 'assistant'))
 })
 
+test('no consulta al modelo cuando una pregunta incluye datos personales', () => {
+  assert.equal(containsPersonalDetails('¿Pueden llamar al 320 342 8815?'), true)
+  assert.equal(containsPersonalDetails('Mi correo es cliente@ejemplo.com'), true)
+  assert.equal(containsPersonalDetails('Entregan en Carrera 20 # 10-30'), true)
+  assert.equal(containsPersonalDetails('¿Qué presentación tiene Desengrasante de 1.900 cc?'), false)
+})
+
+test('rechaza promesas comerciales o enlaces no verificados del modelo', () => {
+  assert.equal(hasUnverifiedCommercialClaim('Cuesta $28.000 y tenemos stock disponible'), true)
+  assert.equal(hasUnverifiedCommercialClaim('Rinde 100 metros cuadrados'), true)
+  assert.equal(hasUnverifiedCommercialClaim('Mira https://ejemplo.com'), true)
+  assert.equal(hasUnverifiedCommercialClaim('No tengo precios ni disponibilidad verificados; te ayudo a preparar la solicitud.'), false)
+})
+
 test('la respuesta sin conexión no afirma que la solicitud fue registrada', () => {
   assert.doesNotMatch(buildOfflineReply('quote'), /recibimos|registramos/i)
   assert.doesNotMatch(buildOfflineReply('quote'), /WhatsApp/i)
@@ -243,9 +260,15 @@ test('la respuesta sin conexión no afirma que la solicitud fue registrada', () 
 test('el endpoint devuelve una ayuda util si Make responde con error', async () => {
   const originalFetch = global.fetch
   const originalWebhookUrl = process.env.MAKE_WEBHOOK_URL
+  const originalWebhookToken = process.env.MAKE_WEBHOOK_TOKEN
   const originalOpenAIKey = process.env.OPENAI_API_KEY
-  global.fetch = async () => new Response('Not found', { status: 404 })
+  const originalTurnstileSecret = process.env.TURNSTILE_SECRET_KEY
+  global.fetch = async (url) => String(url).includes('turnstile')
+    ? new Response(JSON.stringify({ success: true, action: 'naval_chatbot' }), { status: 200 })
+    : new Response('Not found', { status: 404 })
   process.env.MAKE_WEBHOOK_URL = 'https://example.test/webhook'
+  process.env.MAKE_WEBHOOK_TOKEN = 'test-make-token'
+  process.env.TURNSTILE_SECRET_KEY = 'test-secret'
   delete process.env.OPENAI_API_KEY
 
   let statusCode = 0
@@ -263,13 +286,21 @@ test('el endpoint devuelve una ayuda util si Make responde con error', async () 
   }
 
   try {
-    await handler({ method: 'POST', body: { message: 'Quiero cotizar', requestType: 'quote' } }, response)
+    await handler({
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: { message: 'Quiero cotizar', requestType: 'quote', confirmed: true, turnstileToken: 'test-token' },
+    }, response)
   } finally {
     global.fetch = originalFetch
     if (originalWebhookUrl === undefined) delete process.env.MAKE_WEBHOOK_URL
     else process.env.MAKE_WEBHOOK_URL = originalWebhookUrl
+    if (originalWebhookToken === undefined) delete process.env.MAKE_WEBHOOK_TOKEN
+    else process.env.MAKE_WEBHOOK_TOKEN = originalWebhookToken
     if (originalOpenAIKey === undefined) delete process.env.OPENAI_API_KEY
     else process.env.OPENAI_API_KEY = originalOpenAIKey
+    if (originalTurnstileSecret === undefined) delete process.env.TURNSTILE_SECRET_KEY
+    else process.env.TURNSTILE_SECRET_KEY = originalTurnstileSecret
   }
 
   assert.equal(statusCode, 200)
@@ -281,9 +312,18 @@ test('el endpoint devuelve una ayuda util si Make responde con error', async () 
 test('una confirmación técnica de Make no se presenta como respuesta a una pregunta', async () => {
   const originalFetch = global.fetch
   const originalWebhookUrl = process.env.MAKE_WEBHOOK_URL
+  const originalWebhookToken = process.env.MAKE_WEBHOOK_TOKEN
   const originalOpenAIKey = process.env.OPENAI_API_KEY
-  global.fetch = async () => new Response('Accepted', { status: 200 })
+  const originalTurnstileSecret = process.env.TURNSTILE_SECRET_KEY
+  let networkCalls = 0
+  global.fetch = async (url) => {
+    if (String(url).includes('turnstile')) return new Response(JSON.stringify({ success: true, action: 'naval_chatbot' }), { status: 200 })
+    networkCalls += 1
+    return new Response('Accepted', { status: 200 })
+  }
   process.env.MAKE_WEBHOOK_URL = 'https://example.test/webhook'
+  process.env.MAKE_WEBHOOK_TOKEN = 'test-make-token'
+  process.env.TURNSTILE_SECRET_KEY = 'test-secret'
   delete process.env.OPENAI_API_KEY
 
   let payload = null
@@ -294,17 +334,90 @@ test('una confirmación técnica de Make no se presenta como respuesta a una pre
   }
 
   try {
-    await handler({ method: 'POST', body: { message: '¿Qué recomiendan para el baño?', requestType: 'question' } }, response)
+    await handler({
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: { message: '¿Qué recomiendan para el baño?', requestType: 'question', turnstileToken: 'test-token' },
+    }, response)
   } finally {
     global.fetch = originalFetch
     if (originalWebhookUrl === undefined) delete process.env.MAKE_WEBHOOK_URL
     else process.env.MAKE_WEBHOOK_URL = originalWebhookUrl
+    if (originalWebhookToken === undefined) delete process.env.MAKE_WEBHOOK_TOKEN
+    else process.env.MAKE_WEBHOOK_TOKEN = originalWebhookToken
     if (originalOpenAIKey === undefined) delete process.env.OPENAI_API_KEY
     else process.env.OPENAI_API_KEY = originalOpenAIKey
+    if (originalTurnstileSecret === undefined) delete process.env.TURNSTILE_SECRET_KEY
+    else process.env.TURNSTILE_SECRET_KEY = originalTurnstileSecret
   }
 
   assert.equal(payload.delivered, false)
   assert.equal(payload.provider, 'local')
+  assert.equal(networkCalls, 0)
   assert.match(payload.reply, /superficie|espacio/i)
   assert.doesNotMatch(payload.reply, /recibimos|registramos/i)
+})
+
+test('una solicitud sin confirmar nunca llega a Make', async () => {
+  const originalFetch = global.fetch
+  const keys = ['MAKE_WEBHOOK_URL', 'MAKE_WEBHOOK_TOKEN', 'OPENAI_API_KEY', 'TURNSTILE_SECRET_KEY']
+  const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]))
+  let networkCalls = 0
+  global.fetch = async (url) => {
+    if (String(url).includes('turnstile')) return new Response(JSON.stringify({ success: true, action: 'naval_chatbot' }), { status: 200 })
+    networkCalls += 1
+    throw new Error('No debe enviarse')
+  }
+  process.env.MAKE_WEBHOOK_URL = 'https://example.test/webhook'
+  process.env.MAKE_WEBHOOK_TOKEN = 'test-make-token'
+  process.env.TURNSTILE_SECRET_KEY = 'test-secret'
+  delete process.env.OPENAI_API_KEY
+  let payload
+  const response = { status() { return this }, json(value) { payload = value; return value }, setHeader() {} }
+  try {
+    await handler({ method: 'POST', headers: { 'content-type': 'application/json' }, body: { message: 'Quiero cotizar', requestType: 'quote', confirmed: false, turnstileToken: 'test-token' } }, response)
+  } finally {
+    global.fetch = originalFetch
+    for (const key of keys) {
+      if (original[key] === undefined) delete process.env[key]
+      else process.env[key] = original[key]
+    }
+  }
+  assert.equal(networkCalls, 0)
+  assert.equal(payload.delivered, false)
+})
+
+test('la solicitud confirmada conserva productos y seguridad al entregarse a Make', async () => {
+  const originalFetch = global.fetch
+  const keys = ['MAKE_WEBHOOK_URL', 'MAKE_WEBHOOK_TOKEN', 'TURNSTILE_SECRET_KEY']
+  const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]))
+  let delivered
+  global.fetch = async (url, options) => {
+    if (String(url).includes('turnstile')) return new Response(JSON.stringify({ success: true, action: 'naval_chatbot' }), { status: 200 })
+    assert.equal(String(url), 'https://example.test/confirmed-webhook')
+    delivered = JSON.parse(options.body)
+    return new Response(JSON.stringify({ reply: 'Solicitud recibida para revisión comercial.' }), { status: 200 })
+  }
+  process.env.MAKE_WEBHOOK_URL = 'https://example.test/confirmed-webhook'
+  process.env.MAKE_WEBHOOK_TOKEN = 'test-make-token'
+  process.env.TURNSTILE_SECRET_KEY = 'test-secret'
+  let payload
+  const response = { status() { return this }, json(value) { payload = value; return value }, setHeader() {} }
+  try {
+    await handler({ method: 'POST', headers: { 'content-type': 'application/json' }, body: {
+      message: 'Confirmo la solicitud de prueba', requestType: 'quote', confirmed: true,
+      sessionId: 'confirmed-multi-product-test', turnstileToken: 'test-token',
+      quoteItems: [{ name: '<b>Producto de prueba</b>', presentation: '3.800 cc', quantity: '2 unidades' }],
+    } }, response)
+    assert.equal(payload.delivered, true)
+    assert.equal(delivered.confirmed, true)
+    assert.equal(delivered.quoteItems[0].quantity, '2 unidades')
+    assert.ok(delivered.safeHtml.quoteItems.includes('&lt;b&gt;'))
+  } finally {
+    global.fetch = originalFetch
+    for (const key of keys) {
+      if (original[key] === undefined) delete process.env[key]
+      else process.env[key] = original[key]
+    }
+  }
 })

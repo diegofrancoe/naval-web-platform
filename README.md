@@ -70,3 +70,7 @@ Make and OpenAI credentials remain server-side and are not stored in the reposit
 </details>
 
 <p align="center"><strong>Production:</strong> https://www.productosnaval.com/</p>
+
+## Cloud development
+
+See [CLOUD.md](CLOUD.md) for the consolidated branch, browser setup, private configuration and verification steps.
