@@ -1,10 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "git": {
-    "deploymentEnabled": {
-      "feature/naval-chatbot": false,
-      "sync/cloud-2026-12-06": false
-    }
+    "deploymentEnabled": false
   },
   "redirects": [
     {
