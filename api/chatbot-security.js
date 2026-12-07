@@ -25,7 +25,7 @@ const ALLOWED_KEYS = new Set([
   'trainingTopic', 'preferredDate', 'preferredTime', 'orderNumber', 'operationSize',
   'usageFrequency', 'page', 'requestId', 'source',
   'submittedAt', 'requestLabel', 'priority', 'handoff', 'recommendedChannel',
-  'conversationText', 'fallbackMessages', 'allowWhatsappButton',
+  'conversationText', 'fallbackMessages', 'allowWhatsappButton', 'confirmed', 'quoteItems',
 ])
 
 const FIELD_LIMITS = {
@@ -37,8 +37,8 @@ const FIELD_LIMITS = {
   address: 240,
   phone: 40,
   email: 254,
-  product: 180,
-  quantity: 80,
+  product: 2000,
+  quantity: 2000,
   reason: 2000,
   sector: 120,
   attendees: 40,
@@ -86,7 +86,7 @@ export function validateAndNormalizeRequestBody(body) {
   for (const field of ['requestId', 'source', 'submittedAt', 'requestLabel', 'priority', 'recommendedChannel', 'conversationText']) {
     if (body[field] != null && typeof body[field] !== 'string') throw new TypeError('Invalid authority field type')
   }
-  for (const field of ['handoff', 'allowWhatsappButton']) {
+  for (const field of ['handoff', 'allowWhatsappButton', 'confirmed']) {
     if (body[field] != null && typeof body[field] !== 'boolean') throw new TypeError('Invalid boolean field type')
   }
   for (const [field, allowedNestedKeys] of [['page', ['url', 'path', 'userAgent']], ['fallbackMessages', ['whatsapp']]]) {
@@ -97,7 +97,21 @@ export function validateAndNormalizeRequestBody(body) {
     for (const nestedValue of Object.values(value)) asText(nestedValue, 1000)
   }
 
-  const normalized = { requestType }
+  const quoteItems = body.quoteItems ?? []
+  if (!Array.isArray(quoteItems) || quoteItems.length > 20) throw new TypeError('Invalid quote items')
+  const normalized = {
+    requestType,
+    confirmed: body.confirmed === true,
+    quoteItems: quoteItems.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw new TypeError('Invalid quote item')
+      if (Object.keys(item).some((key) => !['name', 'presentation', 'quantity'].includes(key))) throw new TypeError('Unknown quote item field')
+      return {
+        name: asText(item.name, 180),
+        presentation: asText(item.presentation, 80),
+        quantity: asText(item.quantity, 80),
+      }
+    }),
+  }
   for (const [field, limit] of Object.entries(FIELD_LIMITS)) {
     normalized[field] = asText(body[field], limit)
   }
@@ -140,6 +154,7 @@ export function buildTrustedMakePayload(normalized) {
   const textFields = {
     message: normalized.message,
     ...userFields,
+    quoteItems: JSON.stringify(normalized.quoteItems || []),
   }
 
   return {
@@ -153,6 +168,8 @@ export function buildTrustedMakePayload(normalized) {
     recommendedChannel: 'crm',
     message: normalized.message,
     sessionId: normalized.sessionId,
+    confirmed: normalized.confirmed === true,
+    quoteItems: normalized.quoteItems || [],
     ...userFields,
     // Make must use these projections for email/HTML and spreadsheet sinks.
     safeHtml: Object.fromEntries(Object.entries(textFields).map(([key, value]) => [key, escapeHtml(value)])),

@@ -268,7 +268,8 @@ export default async function handler(request, response) {
   const fingerprint = requestFingerprint(normalized)
   let makeError = null
 
-  if (webhookUrl && webhookToken) {
+  const confirmedSubmission = normalized.confirmed && ['quote', 'training', 'complaint'].includes(normalized.requestType)
+  if (webhookUrl && webhookToken && (confirmedSubmission || normalized.requestType === 'human')) {
     const previousDelivery = recentDeliveries.get(fingerprint)
     if (previousDelivery && previousDelivery.expiresAt > Date.now()) {
       return response.status(200).json({ ...previousDelivery.result, replayed: true })

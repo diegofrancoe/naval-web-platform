@@ -69,3 +69,15 @@ test('fingerprint is stable for exact replays and changes for material input', (
     requestFingerprint(validateAndNormalizeRequestBody({ ...validBody, company: 'Otra empresa' })),
   )
 })
+
+test('accepts the confirmed multi-product UI contract without trusting extra item fields', () => {
+  const quoteItems = [{ name: '<b>Producto</b>', presentation: '3.800 cc', quantity: '2 unidades' }]
+  const normalized = validateAndNormalizeRequestBody({ ...validBody, confirmed: true, quoteItems })
+  const payload = buildTrustedMakePayload(normalized)
+  assert.equal(payload.confirmed, true)
+  assert.deepEqual(payload.quoteItems, quoteItems)
+  assert.ok(payload.safeHtml.quoteItems.includes('&lt;b&gt;'))
+  assert.throws(() => validateAndNormalizeRequestBody({ ...validBody, confirmed: 'true' }))
+  assert.throws(() => validateAndNormalizeRequestBody({ ...validBody, quoteItems: [{ ...quoteItems[0], price: 1 }] }))
+  assert.throws(() => validateAndNormalizeRequestBody({ ...validBody, quoteItems: Array(21).fill(quoteItems[0]) }))
+})
