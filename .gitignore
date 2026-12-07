@@ -33,3 +33,6 @@ coverage/
 !.vscode/extensions.json
 *.sw?
 
+# Private configuration and generated development output
+output/
+outputs/
