@@ -1,0 +1,48 @@
+name: Cloud readiness
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check the cloud runtime and existing project validations
+        env:
+          CI: 'true'
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { existsSync, readFileSync } from 'node:fs';
+          import { spawnSync } from 'node:child_process';
+          const run = (command, args) => {
+            const result = spawnSync(command, args, { stdio: 'inherit' });
+            if (result.error) throw result.error;
+            if (result.status !== 0) process.exit(result.status ?? 1);
+          };
+          for (const path of ['.devcontainer/devcontainer.json', 'vercel.json']) {
+            if (!existsSync(path)) continue;
+            const config = JSON.parse(readFileSync(path, 'utf8'));
+            if (path === 'vercel.json' && config.git?.deploymentEnabled !== false) throw new Error('Automatic deployments must remain disabled.');
+          }
+          if (existsSync('package.json')) {
+            run('npm', ['ci', '--no-audit', '--no-fund']);
+            const scripts = JSON.parse(readFileSync('package.json', 'utf8')).scripts || {};
+            for (const name of ['test', 'test:security', 'typecheck', 'build']) if (scripts[name]) run('npm', ['run', name]);
+            if (existsSync('scripts/verify-project-docs.mjs')) run('node', ['scripts/verify-project-docs.mjs']);
+          } else if (existsSync('scripts/serve-store.cjs')) {
+            run('node', ['--check', 'scripts/serve-store.cjs']);
+            run('node', ['scripts/render-catalog.cjs']);
+          } else {
+            console.log('Static repository: configuration checked; no application dependency installation.');
+          }
+          console.log('Cloud readiness checks completed without deployment or private credentials.');
+          NODE
